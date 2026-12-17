@@ -62,33 +62,16 @@ sudo apt install -y gh
 brew install gh
 ```
 
-`gh auth login` stores credentials for later commands. A token in the environment is the other option, and it takes precedence over those stored credentials.
+`prepare-migration` authenticates `gh` with `GITHUB_ENTERPRISE_TOKEN`. Also set `GH_HOST` to the Enterprise hostname, for example `github.example.com`. Without `GH_HOST`, `gh` assumes `github.com` and does not use this token.
 
-| Host | Variable | Also accepted |
-|---|---|---|
-| github.com, or a `ghe.com` subdomain | `GH_TOKEN` | `GITHUB_TOKEN` |
-| GitHub Enterprise Server | `GH_ENTERPRISE_TOKEN` | `GITHUB_ENTERPRISE_TOKEN` |
-
-For Enterprise Server, also set `GH_HOST` to the hostname, for example `github.example.com`. Without it, `gh` assumes `github.com` and ignores `GH_ENTERPRISE_TOKEN`.
-
-Create the token while logged in as the user that owns or can write the repository:
-
-- github.com, classic token: [github.com/settings/tokens/new](https://github.com/settings/tokens/new). Enable the `repo` scope.
-- github.com, fine-grained token: [github.com/settings/personal-access-tokens/new](https://github.com/settings/personal-access-tokens/new). On the manifests repository, allow read and write for Contents and for Pull requests.
-- GitHub Enterprise Server: `https://<your-hostname>/settings/tokens`. Use the same scopes. The list of existing tokens is `https://<your-hostname>/settings/tokens`.
+Create the token while logged in on Enterprise: open `https://<your-hostname>/settings/tokens`. A classic token needs the `repo` scope. A fine-grained token needs read and write for Contents and for Pull requests on the manifests repository. Existing tokens are listed on that same page.
 
 Put the export in the file your shell reads at startup. Ubuntu's default shell is bash, so that file is `~/.bashrc`. macOS uses zsh, so that file is `~/.zshrc`. Open a new terminal after saving, or run `source` on the file.
 
 ```bash
-# ~/.bashrc on Ubuntu
-export GH_TOKEN="github_pat_xxxxxxxx"
-
-# ~/.zshrc on macOS, github.com
-export GH_TOKEN="github_pat_xxxxxxxx"
-
-# ~/.zshrc on macOS, GitHub Enterprise Server
+# ~/.bashrc on Ubuntu, and ~/.zshrc on macOS
 export GH_HOST="github.example.com"
-export GH_ENTERPRISE_TOKEN="github_pat_xxxxxxxx"
+export GITHUB_ENTERPRISE_TOKEN="github_pat_xxxxxxxx"
 ```
 
 Check that `gh` sees the token:
@@ -119,7 +102,7 @@ pnpm install
 
 ### Accounts and SSH
 
-Git pushes with SSH, so `git@github.com` must accept your key. `gh` is separate from that SSH key: it uses `gh auth login` or `GH_TOKEN` / `GH_ENTERPRISE_TOKEN`. Both the key and the token have to belong to an account that can open pull requests on the manifests repository.
+Git pushes with SSH, so your key must be registered on your GitHub Enterprise account. `gh` does not use that key. It uses `GITHUB_ENTERPRISE_TOKEN`. The key and the token have to belong to an account that can open pull requests on the manifests repository.
 
 `JUMP_HOST` and `TARGET_HOST` are Host aliases in `~/.ssh/config`. `apply` runs `ssh -A <JUMP_HOST> ssh <TARGET_HOST>`, so the jump host forwards the agent and the second hop is reached from there. A plain `ssh TARGET_HOST` should open a shell on that host before you run the script.
 
