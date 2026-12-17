@@ -1,0 +1,19 @@
+{
+  "name": "node_db_migrator",
+  "version": "1.0.0",
+  "description": "Migrate PostgreSQL NFS volumes from a list of source and target pairs",
+  "scripts": {
+    "prepare-migration": "tsx prepare_migration.ts",
+    "apply": "tsx apply_migration.ts",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "devDependencies": {
+    "@types/node": "^25.9.3",
+    "tsx": "^4.22.4",
+    "typescript": "^6.0.3"
+  },
+  "type": "module",
+  "dependencies": {
+    "yaml": "^2.9.0"
+  }
+}
