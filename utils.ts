@@ -14,7 +14,7 @@ import {
   REMOTE_GITHUB_REPOSITORY,
   KUBECONFIG,
   BACKUP_MOUNT_POINT,
-  ROLLOUT_WAIT_SECONDS,
+  MAX_WAIT,
   MOVES
 } from "./constants.js";
 
@@ -358,8 +358,8 @@ export function validateConfiguration(): boolean {
     errors.push("KUBECONFIG must be empty or an absolute path.");
   }
   if (!isSafePath(BACKUP_MOUNT_POINT)) errors.push("BACKUP_MOUNT_POINT must be an absolute path.");
-  if (!Number.isInteger(ROLLOUT_WAIT_SECONDS) || ROLLOUT_WAIT_SECONDS < 0) {
-    errors.push("ROLLOUT_WAIT_SECONDS must be a whole number of seconds.");
+  if (!Number.isInteger(MAX_WAIT) || MAX_WAIT < 0) {
+    errors.push("MAX_WAIT must be a whole number of seconds.");
   }
   if (MOVES === null || typeof MOVES !== "object" || Array.isArray(MOVES)) {
     errors.push("MOVES must be an object with WAL and PG_EXTRA arrays.");
@@ -826,6 +826,7 @@ export function pullDefaultBranchScript(): string {
   return `
 cd ${LOCAL_GITHUB_REPOSITORY}
 git checkout ${GIT_BRANCH}
+git remote prune origin
 git pull
 git pull origin ${GIT_BRANCH}
 `;
@@ -849,6 +850,7 @@ export function checkoutFeatureBranchScript(branch: string): string {
 set -euo pipefail
 cd ${REMOTE_GITHUB_REPOSITORY}
 git checkout ${GIT_BRANCH}
+git remote prune origin
 git pull
 git pull origin ${GIT_BRANCH}
 git checkout ${branch}
@@ -968,13 +970,41 @@ export function recreateCronJobScript(database: DatabasePlan): string {
   return `
 set -euo pipefail
 cd ${REMOTE_GITHUB_REPOSITORY}
-sleep ${ROLLOUT_WAIT_SECONDS}
 kubectl ${kubeconfigArg()} delete cronjob --ignore-not-found --namespace ${database.namespace} ${database.fullName}-pg-backup
 sleep 5
 kubectl ${kubeconfigArg()} apply -f ${REMOTE_GITHUB_REPOSITORY}/${database.cronJobFile}
 git checkout ${GIT_BRANCH}
 git branch -D ${database.branch}
 `;
+}
+
+function sleepSeconds(seconds: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, seconds * 1000);
+  });
+}
+
+export async function waitForPodRunning(database: DatabasePlan): Promise<{ name: string; ready: string; state: string } | null> {
+  let waited = 0;
+  let interval = 5;
+  let row: { name: string; ready: string; state: string } | null = null;
+
+  if (MAX_WAIT === 0) {
+    const found = await runOnCluster(findPodScript(database));
+    return parsePodTable(found.stdout);
+  }
+
+  while (waited < MAX_WAIT) {
+    const slice = Math.min(interval, MAX_WAIT - waited);
+    await sleepSeconds(slice);
+    waited += slice;
+    const found = await runOnCluster(findPodScript(database));
+    row = parsePodTable(found.stdout);
+    if (row?.state === "Running") return row;
+    interval += 10;
+  }
+
+  return row;
 }
 
 export function switchWalScript(pod: PodRef, databaseName: string): string {

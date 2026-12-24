@@ -62,23 +62,7 @@ sudo apt install -y gh
 brew install gh
 ```
 
-`prepare-migration` authenticates `gh` with `GITHUB_ENTERPRISE_TOKEN`. Also set `GH_HOST` to the Enterprise hostname, for example `github.example.com`. Without `GH_HOST`, `gh` assumes `github.com` and does not use this token.
-
-Create the token while logged in on Enterprise: open `https://<your-hostname>/settings/tokens`. A classic token needs the `repo` scope. A fine-grained token needs read and write for Contents and for Pull requests on the manifests repository. Existing tokens are listed on that same page.
-
-Put the export in the file your shell reads at startup. Ubuntu's default shell is bash, so that file is `~/.bashrc`. macOS uses zsh, so that file is `~/.zshrc`. Open a new terminal after saving, or run `source` on the file.
-
-```bash
-# ~/.bashrc on Ubuntu, and ~/.zshrc on macOS
-export GH_HOST="github.example.com"
-export GITHUB_ENTERPRISE_TOKEN="github_pat_xxxxxxxx"
-```
-
-Check that `gh` sees the token:
-
-```bash
-gh auth status
-```
+`prepare-migration` authenticates `gh` with `GITHUB_ENTERPRISE_TOKEN`. Also set `GH_HOST` to the Enterprise hostname, for example `github.example.com`. Without `GH_HOST`, `gh` assumes `github.com` and does not use this token. The step-by-step token tutorial is at the end of this file.
 
 yq 4:
 
@@ -137,7 +121,7 @@ Edit `constants.js`. Paths and host names may contain letters, numbers, dots, un
 | `REMOTE_GITHUB_REPOSITORY` | Clone on the host where `apply` runs git and kubectl. |
 | `KUBECONFIG` | Absolute path passed to `kubectl --kubeconfig`. Empty uses `~/.kube/config` on that host. |
 | `BACKUP_MOUNT_POINT` | Temporary mount where the WAL destination directory is created and owned by `postgres`. |
-| `ROLLOUT_WAIT_SECONDS` | Seconds to wait after the StatefulSet apply before recreating the backup CronJob. |
+| `MAX_WAIT` | Maximum seconds `apply` polls the pod after the StatefulSet apply, before recreating the backup CronJob. Set to `2100` (35 minutes). |
 | `MOVES` | The volume moves. `WAL` is compared only with `/WAL_archive` and the backup CronJob. `PG_EXTRA` is compared only with `/pg_extra`. |
 
 A move replaces `from.path` with `to.path` and keeps the rest of the path. `/mdbs_backup1/den-prod-db-orders` with a destination of `/mdbs_backup7` becomes `/mdbs_backup7/den-prod-db-orders`. The match stops at a directory boundary, so `/mdbs_backup1` does not match `/mdbs_backup10`, and `/mdbs_shared` does not match `/mdbs_shared_one`.
@@ -181,11 +165,37 @@ Merge the pull request before `apply` so the host in `TARGET_HOST` can check out
 
 This command pulls the default branch in your clone, then for each prepared database connects through `JUMP_HOST` to `TARGET_HOST`.
 
-When the pod exists, it reads `/WAL_archive` and `/pg_extra` from inside the pod. It checks out the migration branch, mounts the WAL destination, creates the database directory as `postgres` when it is missing, and prints `kubectl diff`. It asks before applying. After a yes, it applies the StatefulSet, waits `ROLLOUT_WAIT_SECONDS`, recreates the backup CronJob, returns the remote clone to the default branch, and runs `pg_switch_wal` or `pg_switch_xlog`.
+When the pod exists, it reads `/WAL_archive` and `/pg_extra` from inside the pod. It checks out the migration branch, mounts the WAL destination, creates the database directory as `postgres` when it is missing, and prints `kubectl diff`. It asks before applying. After a yes, it applies the StatefulSet, polls the pod until its status is `Running` or until `MAX_WAIT` seconds have passed, recreates the backup CronJob, returns the remote clone to the default branch, and runs `pg_switch_wal` or `pg_switch_xlog`.
 
 When the pod is missing, live mounts cannot be checked. The script says so and asks whether to continue. Continuing still shows the diff of the pull request and can apply the StatefulSet, which creates the pod again. Session checks and the WAL switch are skipped because there is no Postgres process to connect to.
 
 Answer the prompts with `y` to continue. Any other answer stops that database and leaves the cluster unchanged.
+
+### Pod wait after the StatefulSet apply
+
+After `kubectl apply` of the StatefulSet, Kubernetes recreates the database pod on the new NFS volume. `apply` no longer sleeps a fixed number of seconds. It polls `kubectl get pod` and continues as soon as the pod status is `Running`.
+
+The first poll waits 5 seconds. Each later poll adds 10 seconds to that interval: 5, then 15, then 25, then 35, and so on. The script never waits more than `MAX_WAIT` seconds in total. If the next interval would pass `MAX_WAIT`, it waits only the seconds that remain, polls one last time, and then continues with the CronJob recreate.
+
+`MAX_WAIT` is a whole number of seconds. `constants.js` sets it to 35 minutes, the longest rollout observed for very large databases:
+
+```js
+export const MAX_WAIT = 2100; // 35 minutes
+```
+
+A small database that is `Running` after a few seconds does not sit through those 35 minutes. The script continues at the first poll that sees `Running`. The 2100 second ceiling only matters when the rollout itself is slow.
+
+Example with the configured `MAX_WAIT = 2100`:
+
+1. The StatefulSet is applied and the pod starts terminating.
+2. `apply` waits 5 seconds and reads the pod. Status is `Pending`. Elapsed wait: 5 seconds.
+3. It waits 15 seconds and reads the pod again. Status is `Running`. Elapsed wait: 20 seconds.
+4. The log prints `Pod den-prod-db-orders-0 is Running and ready to continue.`
+5. The backup CronJob is recreated. The remaining time up to 2100 seconds is not used.
+
+If the pod is still not `Running` near the ceiling, the last wait is only the seconds that remain before 2100. After that last poll the script continues even if the status is still not `Running`.
+
+The poll looks at the `STATUS` column. It does not wait for `READY` to become `1/1`.
 
 ### Reading the log
 
@@ -222,7 +232,125 @@ Green means the value already matches the destination or identifies the running 
 | `Continue? [y/N]` | Nothing is applied until this answer is `y`. |
 | `Aborting changes` | The answer was not `y`. The pod or StatefulSet is left as it is. |
 | `StatefulSet apply failed. The backup CronJob was left unchanged.` | The CronJob was not deleted. |
-| `Watch the rollout with: kubectl ...` | Command to follow the pod after the apply. The script itself does not wait for Ready. |
+| `Watch the rollout with: kubectl ...` | Command to follow the pod after the apply. The script then polls until `Running` or until `MAX_WAIT`. |
+| `Pod ... is Running and ready to continue.` | The poll saw status `Running`. CronJob recreate and the WAL switch can proceed. |
 | `Executing pg_switch_wal()` | Postgres 10 or newer. Older servers print `Executing pg_switch_xlog()`. |
 | `SSH connection reset by the server. Retry ...` | The jump connection was reset. The same remote command is tried again, up to five times. |
 | `Unexpected error` | A command failed hard, usually git or yq during prepare. The process exits with status 1. |
+
+## Improvements
+
+`prepare-migration` opens each pull request with `gh pr create` and leaves it open. The operator has to merge it, and a forgotten pull request can stay alive after the cluster change. The script can still be improved so that pull request is created with automerge enabled. GitHub would then merge it when the repository rules are satisfied, and the migration branch would not remain open longer than the merge itself.
+
+## Warnings
+
+> **WARNING: one datacenter, one operator**
+>
+> Under no circumstance may two members of the team run this script in parallel against the same datacenter. `apply` mounts the WAL destination on the single path `BACKUP_MOUNT_POINT`, creates or inspects the database directory, and unmounts that path. A second run on the same compute host can mount, unmount, or rewrite that directory while the first run is still using it. The two processes collide on the volume mount. Finish one datacenter migration before another person starts the same datacenter.
+
+> **WARNING: `MAX_WAIT` is a ceiling, not a readiness gate**
+>
+> When the pod status is `Running`, `apply` continues immediately. When `MAX_WAIT` seconds pass and the status is still not `Running`, `apply` still recreates the backup CronJob and still attempts `pg_switch_wal` or `pg_switch_xlog`. Read the pod status before treating that database as finished. The poll also treats `Running` as enough to continue. It does not wait for `READY` `1/1`.
+
+> **WARNING: `MOVES` must match server and path**
+>
+> A volume matches a move only when both the NFS server and the path prefix match. If `constants.js` still has the server or path of another environment, the log prints `No move matched this volume`. In that case `apply` does not mount the destination and does not create the database directory, and it can still apply the migration branch. Confirm every `from` and `to` pair against the live manifests before `prepare-migration`.
+
+> **WARNING: `kubectl diff` compares the branch with the live object**
+>
+> The pull request compares two git revisions. `kubectl diff` compares the migration branch with the object that is running in the cluster. That live object can differ in `image`, resources, or other fields that the pull request never touched. Applying the manifest writes the git value onto the cluster. Read the full diff before answering `y`.
+
+> **WARNING: an existing destination directory is left as it is**
+>
+> If `${BACKUP_MOUNT_POINT}/<database>` already exists, `apply` prints the owner and the listing and does not run `chown`. A directory created earlier with the wrong owner stays that way. Check that listing when the log says the directory already exists.
+
+> **WARNING: the remote clone and the mount point are shared on `TARGET_HOST`**
+>
+> `apply` checks out the migration branch in `REMOTE_GITHUB_REPOSITORY` and mounts NFS on `BACKUP_MOUNT_POINT`. Those two paths belong to the host, not to your laptop. A second apply, a manual `git checkout`, or a leftover mount on that host interferes with the run in progress.
+
+> **WARNING: `apply` reads `pods_to_be_migrated.txt`**
+>
+> That file is written by `prepare-migration` on the machine that prepared the branches. Running `apply` from another copy of the project, or after editing `list_of_DBs.txt` without preparing again, applies a different set of databases than the one you just listed.
+
+> **WARNING: answering `y` applies even when the database is in use**
+>
+> `Database is still in use and should not be restarted.` is a report. The next prompt still accepts `y`. A backup, a migration, or a long transaction at that moment is a reason to answer anything other than `y`.
+
+## Tutorial: GitHub token for `gh`
+
+`prepare-migration` pushes the branch with your SSH key and then runs `gh pr create`. `gh` authenticates with `GITHUB_ENTERPRISE_TOKEN`. The token must belong to an account that can open pull requests on the manifests repository. GitHub Enterprise also needs `GH_HOST`, otherwise `gh` talks to `github.com` and ignores this token.
+
+Use one token type. A classic token and a fine-grained token both work when they have the permissions below. Fine-grained is the tighter choice because it can be limited to the manifests repository.
+
+### Classic token
+
+1. Log in to GitHub Enterprise in the browser.
+2. Open `https://<your-enterprise-hostname>/settings/tokens`.
+3. Choose **Generate new token (classic)**.
+4. Give it a name that identifies this migration work, and set an expiration.
+5. Enable the `repo` scope. That scope covers private repositories: reading the branch that was just pushed, and creating the pull request. `public_repo` is not enough when the manifests repository is private.
+6. Generate the token and copy it immediately. GitHub shows it once.
+7. If the organization uses SAML SSO, authorize the token for that organization on the same tokens page.
+
+A classic token with `repo` can reach every repository the account can reach. Store it only in your shell startup file, and revoke it when the migration work is done.
+
+### Fine-grained token
+
+1. Log in to GitHub Enterprise in the browser.
+2. Open `https://<your-enterprise-hostname>/settings/personal-access-tokens`.
+3. Choose **Generate new token**.
+4. Set the resource owner to the organization that owns the manifests repository.
+5. Under repository access, choose **Only select repositories** and pick the manifests repository.
+6. Set these repository permissions:
+   - **Contents**: Read and write. `gh` has to see the branch that `git push` created. Write keeps the token usable if a later step needs to update that branch.
+   - **Pull requests**: Read and write. `gh pr create` needs write. Read lets `gh` confirm the pull request after it exists.
+   - **Metadata**: Read-only. GitHub requires this permission on fine-grained tokens.
+7. Generate the token and copy it immediately. A fine-grained token starts with `github_pat_`.
+8. If the organization must approve fine-grained tokens, wait until an owner approves it. Until then `gh pr create` fails even though the token string looks valid.
+
+These permissions are enough for `prepare-migration` to open the pull request with margin. The token does not replace the SSH key: `git push` still uses the key registered on the same account.
+
+### Export the token in the shell
+
+Put the two exports in the file your login shell reads. Open a new terminal after saving, or `source` the file in the current one.
+
+Ubuntu and most Linux installs use bash, so the file is `~/.bashrc`:
+
+```bash
+# ~/.bashrc
+export GH_HOST="github.example.com"
+export GITHUB_ENTERPRISE_TOKEN="github_pat_xxxxxxxx"
+```
+
+```bash
+source ~/.bashrc
+```
+
+macOS uses zsh by default, so the file is `~/.zshrc`:
+
+```bash
+# ~/.zshrc
+export GH_HOST="github.example.com"
+export GITHUB_ENTERPRISE_TOKEN="github_pat_xxxxxxxx"
+```
+
+```bash
+source ~/.zshrc
+```
+
+If a Linux machine uses zsh instead of bash, use `~/.zshrc` there as well. If it uses fish, put the same values in `~/.config/fish/config.fish`:
+
+```fish
+set -gx GH_HOST "github.example.com"
+set -gx GITHUB_ENTERPRISE_TOKEN "github_pat_xxxxxxxx"
+```
+
+Replace `github.example.com` with the Enterprise hostname, and replace the token with the value you copied. A classic token usually starts with `ghp_`. A fine-grained token starts with `github_pat_`.
+
+Check that `gh` sees the token and the Enterprise host:
+
+```bash
+gh auth status
+```
+
+The output must name the Enterprise host and the account that will open the pull request. If it names `github.com`, `GH_HOST` is missing from the shell that is running `gh`.

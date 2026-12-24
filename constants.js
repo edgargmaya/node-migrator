@@ -9,7 +9,7 @@ export const REMOTE_GITHUB_REPOSITORY = "/home/edgar/pg-scripts";
 // Empty uses the default kubeconfig (~/.kube/config). A path adds --kubeconfig.
 export const KUBECONFIG = "";
 export const BACKUP_MOUNT_POINT = "/mnt/mdbs_backups/backup_tmp1";
-export const ROLLOUT_WAIT_SECONDS = 40;
+export const MAX_WAIT = 2100; // 35 minutes
 
 // Each list is matched only against its own volume.
 // A move replaces from.path with to.path and keeps the rest of the path.
@@ -17,8 +17,8 @@ export const ROLLOUT_WAIT_SECONDS = 40;
 export const MOVES = {
   WAL: [
     {
-      from: { server: "192.168.122.215", path: "/vol/dbbackup_vol" },
-      to: { server: "192.168.122.215", path: "/mdbs_backup1" }
+      from: { server: "192.168.122.215", path: "/mdbs_backup1" },
+      to: { server: "192.168.122.215", path: "/vol/dbbackup_vol" }
     }
   ],
   PG_EXTRA: []

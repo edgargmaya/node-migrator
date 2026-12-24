@@ -31,6 +31,7 @@ import {
   sessionsScript,
   switchWalScript,
   validateConfiguration,
+  waitForPodRunning,
   walDestination,
   type PodRef
 } from "./utils.ts";
@@ -171,6 +172,11 @@ async function main() {
       state: "Pending"
     };
     console.log(`Watch the rollout with: ${rolloutWatchCommand(watchPod)}`);
+
+    const rolledOut = await waitForPodRunning(database);
+    if (rolledOut?.state === "Running") {
+      console.log(greenColor(`Pod ${rolledOut.name} is Running and ready to continue.`));
+    }
 
     const recreated = await runOnCluster(recreateCronJobScript(database));
     printCommandResult(recreated);
