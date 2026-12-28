@@ -853,7 +853,15 @@ git checkout ${GIT_BRANCH}
 git remote prune origin
 git pull
 git pull origin ${GIT_BRANCH}
-git checkout ${branch}
+if git checkout ${branch}; then
+  exit 0
+fi
+if git show-ref --verify --quiet refs/heads/${branch} || git show-ref --verify --quiet refs/remotes/origin/${branch}; then
+  echo "Could not check out the migration branch ${branch}."
+  exit 1
+fi
+echo "Migration branch ${branch} does not exist."
+git checkout ${GIT_BRANCH}
 `;
 }
 
@@ -974,7 +982,9 @@ kubectl ${kubeconfigArg()} delete cronjob --ignore-not-found --namespace ${datab
 sleep 5
 kubectl ${kubeconfigArg()} apply -f ${REMOTE_GITHUB_REPOSITORY}/${database.cronJobFile}
 git checkout ${GIT_BRANCH}
-git branch -D ${database.branch}
+if git show-ref --verify --quiet refs/heads/${database.branch}; then
+  git branch -D ${database.branch}
+fi
 `;
 }
 

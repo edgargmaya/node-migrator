@@ -159,13 +159,28 @@ The command commits only the StatefulSet manifest and the backup CronJob manifes
 
 At the end it writes `messages.txt` with the notification text, the pause commands, and the resume commands for the databases it inspected.
 
-Merge the pull request before `apply` so the host in `TARGET_HOST` can check out that commit. `apply` uses the same branch name on `REMOTE_GITHUB_REPOSITORY`.
+While the migration branch still exists, `apply` checks that branch out on `REMOTE_GITHUB_REPOSITORY`. After the pull request is merged, GitHub often deletes that branch. The volume change can still be pending on the cluster, because merging the manifests does not restart the pod. In that case `apply` uses `GIT_BRANCH`, which already contains the integrated manifests.
 
 ### `pnpm run apply`
 
 This command pulls the default branch in your clone, then for each prepared database connects through `JUMP_HOST` to `TARGET_HOST`.
 
-When the pod exists, it reads `/WAL_archive` and `/pg_extra` from inside the pod. It checks out the migration branch, mounts the WAL destination, creates the database directory as `postgres` when it is missing, and prints `kubectl diff`. It asks before applying. After a yes, it applies the StatefulSet, polls the pod until its status is `Running` or until `MAX_WAIT` seconds have passed, recreates the backup CronJob, returns the remote clone to the default branch, and runs `pg_switch_wal` or `pg_switch_xlog`.
+When the pod exists, it reads `/WAL_archive` and `/pg_extra` from inside the pod. It always tries to check out the migration branch first. If that branch does not exist, it says so and uses `GIT_BRANCH` to read the manifests, which is the path that lets a merged change still be applied after the transient branch was deleted. It then mounts the WAL destination, creates the database directory as `postgres` when it is missing, and prints `kubectl diff`. It asks before applying. After a yes, it applies the StatefulSet, polls the pod until its status is `Running` or until `MAX_WAIT` seconds have passed, recreates the backup CronJob, returns the remote clone to the default branch, and runs `pg_switch_wal` or `pg_switch_xlog`.
+
+### Migration branch checkout
+
+`apply` derives the branch name from the database, for example `USER/den-prod_orders_backup_migration`, and checks that branch out on the clone in `TARGET_HOST`. That is the first attempt on every database.
+
+If git reports that the branch does not exist, the log keeps that failure visible and then continues on `GIT_BRANCH` (`main` or `master`):
+
+```text
+Tried to check out the migration branch egarciamaya/den-prod_orders_backup_migration. That branch does not exist.
+Using main to check whether the manifest changes are already integrated.
+```
+
+This fallback exists because a merged pull request and a finished cluster migration are not the same event. The pull request can already be on `main`, with the transient branch deleted, while the pod is still mounted on the old NFS volume. Without the fallback, `apply` stopped on `pathspec 'branch_name' did not match any file(s) known to git` and left that database untouched.
+
+The fallback is used only when the migration branch is absent. If the branch exists and checkout fails for another reason, `apply` still skips that database. Read `kubectl diff` after the fallback: it shows whether `GIT_BRANCH` already carries the destination volumes or still has the old ones.
 
 When the pod is missing, live mounts cannot be checked. The script says so and asks whether to continue. Continuing still shows the diff of the pull request and can apply the StatefulSet, which creates the pod again. Session checks and the WAL switch are skipped because there is no Postgres process to connect to.
 
@@ -222,7 +237,9 @@ Green means the value already matches the destination or identifies the running 
 | `Pod ... was not found` | The pod is absent. Continuing shows the diff and can apply the manifests anyway. |
 | `Checking candidate path` | Directory that will be created on the WAL destination, if it does not exist yet. |
 | `Mounting ... so Postgres can write the backup directory.` | The destination export is mounted on `BACKUP_MOUNT_POINT`, the directory is created or inspected, and the export is unmounted. |
-| `Could not check out the migration branch` | The remote clone has no such branch. Run `prepare-migration` and make sure the push succeeded. |
+| `Could not check out the migration branch` | The branch exists, and checkout failed for another reason. That database is skipped. |
+| `Tried to check out the migration branch ... That branch does not exist.` | The first checkout failed because the transient branch is gone. |
+| `Using <GIT_BRANCH> to check whether the manifest changes are already integrated.` | `apply` continues on the default branch and reads the manifests from there. |
 | `Database name from the manifest` | Name taken from the WAL directory, the part after `dc-type-db-`. |
 | `Database name: ...` | The single non-template database found inside the pod. |
 | `No application database was found` | The pod only has `postgres`. Session check and WAL switch are skipped. The volume change can still be applied. |
@@ -267,6 +284,10 @@ Green means the value already matches the destination or identifies the running 
 > **WARNING: the remote clone and the mount point are shared on `TARGET_HOST`**
 >
 > `apply` checks out the migration branch in `REMOTE_GITHUB_REPOSITORY` and mounts NFS on `BACKUP_MOUNT_POINT`. Those two paths belong to the host, not to your laptop. A second apply, a manual `git checkout`, or a leftover mount on that host interferes with the run in progress.
+
+> **WARNING: a missing migration branch falls back to `GIT_BRANCH`**
+>
+> `apply` uses `GIT_BRANCH` only after the migration branch checkout failed because that branch does not exist. If the pull request was merged, `GIT_BRANCH` has the destination volumes and the fallback can finish the cluster change. If the branch is missing because `prepare-migration` never pushed it, `GIT_BRANCH` still has the old volumes. Read `kubectl diff` before answering `y`.
 
 > **WARNING: `apply` reads `pods_to_be_migrated.txt`**
 >

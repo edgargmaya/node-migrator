@@ -35,6 +35,7 @@ import {
   walDestination,
   type PodRef
 } from "./utils.ts";
+import { GIT_BRANCH } from "./constants.js";
 
 async function main() {
   if (!validateConfiguration() || !requireRepositoryPaths()) process.exit(1);
@@ -102,6 +103,10 @@ async function main() {
     if (synced.exitCode !== 0) {
       console.log("Could not check out the migration branch. Skipping this database.");
       continue;
+    }
+    if (synced.stdout.includes(`Migration branch ${database.branch} does not exist.`)) {
+      console.log(`Tried to check out the migration branch ${database.branch}. That branch does not exist.`);
+      console.log(`Using ${GIT_BRANCH} to check whether the manifest changes are already integrated.`);
     }
 
     if (destination && leaf) {
